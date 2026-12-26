@@ -1,0 +1,617 @@
+/// Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256),
+/// HMAC-SHA256 signed transient transaction & session cookies, and strict
+/// JSON parsing for Google token and OIDC userinfo responses.
+///
+/// Blood's `std.crypto` is pre-alpha and unaudited. Keep `session_secret`
+/// high-entropy (at least 32 random bytes) and rotate on compromise.
+namespace google_auth
+
+/// Default Google OAuth 2.0 endpoints.
+pub const GOOGLE_AUTH_ENDPOINT: str = "https://accounts.google.com/o/oauth2/v2/auth"
+pub const GOOGLE_TOKEN_ENDPOINT: str = "https://oauth2.googleapis.com/token"
+pub const GOOGLE_USERINFO_ENDPOINT: str = "https://openidconnect.googleapis.com/v1/userinfo"
+
+/// Default cookie names and transient login transaction TTL.
+pub const TX_COOKIE_NAME_SECURE: str = "__Host-gauth_tx"
+pub const TX_COOKIE_NAME_INSECURE: str = "gauth_tx"
+pub const SESSION_COOKIE_NAME: str = "gauth_sess"
+pub const TX_MAX_AGE_SECONDS: i64 = 600
+
+/// Maximum accepted cookie payload sizes (defensive cap against oversized headers).
+priv const MAX_COOKIE_VALUE_LEN: u64 = 8_192
+priv const MAX_JSON_BODY_LEN: u64 = 65_536
+
+/// HMAC domain-separation prefixes so a tx cookie can never validate as a session cookie.
+priv const DOMAIN_TX: str = "gauth-tx-v1:"
+priv const DOMAIN_SESS: str = "gauth-sess-v1:"
+
+/// Google OAuth 2.0 relying-party configuration.
+@derive(Eq, Show)
+pub struct OAuthConfig {
+    pub client_id: str
+    pub client_secret: str
+    pub redirect_uri: str
+    pub session_secret: str
+    pub secure_cookie: bool
+}
+
+/// Returns `true` iff all four required credential/configuration fields are non-empty.
+pub fn is_configured(cfg: OAuthConfig) -> bool {
+    !cfg.client_id.is_empty()
+        && !cfg.client_secret.is_empty()
+        && !cfg.redirect_uri.is_empty()
+        && !cfg.session_secret.is_empty()
+}
+
+/// Output of `start_login`: redirect URL, generated CSRF/PKCE secrets, and `Set-Cookie` header.
+@derive(Eq, Show)
+pub struct AuthStart {
+    pub auth_url: str
+    pub state: str
+    pub code_verifier: str
+    pub set_cookie_header: str
+}
+
+/// Verified transient OAuth transaction recovered from the callback's signed tx cookie.
+@derive(Eq, Show)
+pub struct TxPayload {
+    pub code_verifier: str
+    pub return_to: str
+}
+
+/// Authenticated user stored in the signed session cookie.
+@derive(Eq, Show)
+pub struct SessionUser {
+    pub sub: str
+    pub email: str
+    pub name: str
+    pub picture: str
+    pub exp: i64
+}
+
+/// Parsed subset of Google's OAuth 2.0 token endpoint response.
+@derive(Eq, Show)
+pub struct TokenResponse {
+    pub access_token: str
+    pub id_token: Option<str>
+}
+
+/// Current UTC Unix timestamp in seconds from `std.sys.Clock`.
+pub fn now_unix_seconds() -> i64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns >= 0 {
+        ns / 1_000_000_000
+    } else {
+        (ns - 999_999_999) / 1_000_000_000
+    }
+}
+
+/// Name of the transient transaction cookie matching `cfg.secure_cookie`.
+pub fn tx_cookie_name(cfg: OAuthConfig) -> str {
+    if cfg.secure_cookie { TX_COOKIE_NAME_SECURE } else { TX_COOKIE_NAME_INSECURE }
+}
+
+/// Computes RFC 7636 PKCE S256 `code_challenge = base64url_nopad(sha256(code_verifier))`.
+pub fn pkce_code_challenge_s256(code_verifier: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(code_verifier))
+    base64url_nopad(digest)
+}
+
+priv fn hmac_hex_domain(secret: str, domain: str, payload_b64: str) -> str {
+    let input = std.bytes.Bytes.with_capacity(domain.len() + payload_b64.len())
+    input.push_str(domain)
+    input.push_str(payload_b64)
+    let tag = std.crypto.hmac_sha256(std.bytes.of_str(secret), input.view_of())
+    std.enc.hex_32(tag)
+}
+
+priv fn seal_cookie_token(secret: str, domain: str, json_payload: str) -> str {
+    let payload_b64 = base64url_nopad(std.bytes.of_str(json_payload))
+    let sig_hex = hmac_hex_domain(secret, domain, payload_b64)
+    "$payload_b64.$sig_hex"
+}
+
+priv fn open_cookie_token(secret: str, domain: str, token: str) -> Result<str, str> {
+    if secret.is_empty() {
+        return .Err("missing session_secret")
+    }
+    if token.is_empty() || token.len() > MAX_COOKIE_VALUE_LEN {
+        return .Err("cookie value empty or too large")
+    }
+    let dot = try {
+        token.find(".")?
+    } catch {
+        NotFound { .. } => return .Err("malformed cookie token")
+    }
+    let payload_b64 = token[0..dot].clone()
+    let sig_hex = token[dot + 1..token.len()].clone()
+    if payload_b64.is_empty() || sig_hex.len() != 64 {
+        return .Err("malformed cookie signature")
+    }
+    let expected_hex = hmac_hex_domain(secret, domain, payload_b64)
+    if !std.crypto.ct_eq(std.bytes.of_str(expected_hex), std.bytes.of_str(sig_hex)) {
+        return .Err("invalid cookie signature")
+    }
+    let decoded = match base64url_nopad_decode(payload_b64) {
+        .Ok(b) => b
+        .Err(_) => return .Err("invalid cookie payload encoding")
+    }
+    try {
+        .Ok(std.text.from_utf8(decoded)?)
+    } catch {
+        std.Malformed { .. } => .Err("cookie payload is not valid UTF-8")
+    }
+}
+
+priv fn has_ctl_bytes(s: str) -> bool {
+    let raw: [u8] = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b < 0x20 || b == 0x7f {
+            return true
+        }
+    }
+    false
+}
+
+priv fn start_login_build(
+    cfg: OAuthConfig,
+    return_to: str,
+    state: str,
+    code_verifier: str,
+    now_unix: i64,
+) -> Result<AuthStart, str> {
+    if !is_configured(cfg) {
+        return .Err("google oauth is not configured")
+    }
+    if state.len() < 16 || code_verifier.len() < 43 {
+        return .Err("insufficient entropy for oauth state or pkce verifier")
+    }
+    if has_ctl_bytes(cfg.client_id) || has_ctl_bytes(cfg.redirect_uri) {
+        return .Err("invalid control character in oauth config")
+    }
+    if now_unix > (std.i64.MAX - TX_MAX_AGE_SECONDS) {
+        return .Err("timestamp overflow computing transaction expiry")
+    }
+    let safe_return_to = sanitize_return_to(return_to)
+    let code_challenge = pkce_code_challenge_s256(code_verifier)
+    let exp = now_unix + TX_MAX_AGE_SECONDS
+
+    let auth_url = std.text.with_capacity(256)
+    auth_url.push(GOOGLE_AUTH_ENDPOINT)
+    auth_url.push("?client_id=")
+    auth_url.push(url_encode(cfg.client_id))
+    auth_url.push("&redirect_uri=")
+    auth_url.push(url_encode(cfg.redirect_uri))
+    auth_url.push("&response_type=code&scope=openid%20email%20profile&state=")
+    auth_url.push(url_encode(state))
+    auth_url.push("&code_challenge=")
+    auth_url.push(url_encode(code_challenge))
+    auth_url.push("&code_challenge_method=S256&prompt=select_account")
+
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("state", state)
+    w.field_str("cv", code_verifier)
+    w.field_str("rt", safe_return_to)
+    w.field_i64("exp", exp)
+    w.end_object()
+    let json_payload = w.finish()
+    let token = seal_cookie_token(cfg.session_secret, DOMAIN_TX, json_payload)
+
+    let cookie_name = tx_cookie_name(cfg)
+    let set_cookie = if cfg.secure_cookie {
+        "Set-Cookie: $cookie_name=$token; Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure"
+    } else {
+        "Set-Cookie: $cookie_name=$token; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
+    }
+
+    .Ok(AuthStart {
+        auth_url: auth_url
+        state: state.clone()
+        code_verifier: code_verifier.clone()
+        set_cookie_header: set_cookie
+    })
+}
+
+/// Deterministic helper for tests: builds an `AuthStart` from caller-supplied entropy bytes
+/// (`state_bytes` >= 16 bytes, `verifier_bytes` >= 32 bytes) and Unix timestamp.
+pub fn start_login_with_entropy(
+    cfg: OAuthConfig,
+    return_to: str,
+    state_bytes: [u8],
+    verifier_bytes: [u8],
+    now_unix: i64,
+) -> Result<AuthStart, str> {
+    if state_bytes.len() < 16 || verifier_bytes.len() < 32 {
+        return .Err("insufficient entropy bytes")
+    }
+    let state = std.enc.hex_str(state_bytes)
+    let code_verifier = base64url_nopad(verifier_bytes)
+    start_login_build(cfg, return_to, state, code_verifier, now_unix)
+}
+
+/// Generates CSPRNG `state` (32 hex chars) and PKCE `code_verifier` (43 base64url chars)
+/// using `std.sys.Random`, failing closed if the CSPRNG fails or returns short output.
+pub fn start_login_at(
+    cfg: OAuthConfig,
+    return_to: str,
+    now_unix: i64,
+) -> Result<AuthStart, str> needs { std.sys.Random } {
+    if !is_configured(cfg) {
+        return .Err("google oauth is not configured")
+    }
+    let state_bytes = try {
+        std.sys.Random.bytes(16)?
+    } catch {
+        std.os.Errno { .. } => return .Err("csprng failure generating oauth state")
+    }
+    let verifier_bytes = try {
+        std.sys.Random.bytes(32)?
+    } catch {
+        std.os.Errno { .. } => return .Err("csprng failure generating pkce verifier")
+    }
+    if state_bytes.len() != 16 || verifier_bytes.len() != 32 {
+        return .Err("csprng returned short entropy buffer")
+    }
+    start_login_with_entropy(
+        cfg,
+        return_to,
+        state_bytes.view_of(),
+        verifier_bytes.view_of(),
+        now_unix,
+    )
+}
+
+/// Starts a Google OAuth 2.0 + PKCE (S256) login flow using the live CSPRNG and UTC clock.
+pub fn start_login(cfg: OAuthConfig, return_to: str) -> Result<AuthStart, str> needs { std.sys.Random, std.sys.Clock } {
+    start_login_at(cfg, return_to, now_unix_seconds())
+}
+
+/// Verifies the transient transaction cookie against `query_state` and `now_unix`.
+/// Uses constant-time HMAC-SHA256 verification and constant-time state comparison.
+pub fn verify_tx_cookie(
+    cfg: OAuthConfig,
+    cookie_header: str,
+    query_state: str,
+    now_unix: i64,
+) -> Result<TxPayload, str> {
+    if !is_configured(cfg) {
+        return .Err("google oauth is not configured")
+    }
+    if query_state.is_empty() {
+        return .Err("missing oauth state query parameter")
+    }
+    let .Some(token) = cookie_value(cookie_header, tx_cookie_name(cfg)) else {
+        return .Err("missing oauth transaction cookie")
+    }
+    let json_str = match open_cookie_token(cfg.session_secret, DOMAIN_TX, token) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    let doc = try {
+        std.json.Value.parse(json_str)?
+    } catch {
+        std.json.Bad { .. } => return .Err("malformed tx cookie json")
+    }
+    if !doc.is_object() {
+        return .Err("tx cookie payload must be a json object")
+    }
+    let .Some(state_v) = doc.get_view("state") else { return .Err("tx cookie missing state") }
+    let .Some(tx_state) = state_v.as_str() else { return .Err("tx cookie state must be string") }
+    let .Some(cv_v) = doc.get_view("cv") else { return .Err("tx cookie missing code_verifier") }
+    let .Some(code_verifier) = cv_v.as_str() else { return .Err("tx cookie code_verifier must be string") }
+    let .Some(exp_v) = doc.get_view("exp") else { return .Err("tx cookie missing exp") }
+    let .Some(exp) = exp_v.as_i64() else { return .Err("tx cookie exp must be integer") }
+
+    let raw_rt = match doc.get_view("rt") {
+        .Some(rt_v) => match rt_v.as_str() {
+            .Some(s) => s
+            .None => "/"
+        }
+        .None => "/"
+    }
+    if now_unix > exp {
+        return .Err("oauth transaction expired")
+    }
+    if code_verifier.len() < 43 {
+        return .Err("tx cookie code_verifier invalid")
+    }
+    if !std.crypto.ct_eq(std.bytes.of_str(query_state), std.bytes.of_str(tx_state)) {
+        return .Err("oauth state mismatch")
+    }
+    .Ok(TxPayload {
+        code_verifier: code_verifier
+        return_to: sanitize_return_to(raw_rt)
+    })
+}
+
+/// Encodes a signed `Set-Cookie` header for `gauth_sess`.
+pub fn encode_session_cookie(cfg: OAuthConfig, user: SessionUser, max_age_sec: i64) -> str {
+    let clamped_age = if max_age_sec < 0 { 0 } else { max_age_sec }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("sub", user.sub)
+    w.field_str("email", user.email)
+    w.field_str("name", user.name)
+    w.field_str("picture", user.picture)
+    w.field_i64("exp", user.exp)
+    w.end_object()
+    let json_payload = w.finish()
+    let token = seal_cookie_token(cfg.session_secret, DOMAIN_SESS, json_payload)
+    if cfg.secure_cookie {
+        "Set-Cookie: $SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Lax; Max-Age=$clamped_age; Secure"
+    } else {
+        "Set-Cookie: $SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Lax; Max-Age=$clamped_age"
+    }
+}
+
+/// Single `Set-Cookie` header expiring `gauth_sess` immediately.
+pub fn clear_session_header(cfg: OAuthConfig) -> str {
+    if cfg.secure_cookie {
+        "Set-Cookie: $SESSION_COOKIE_NAME=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
+    } else {
+        "Set-Cookie: $SESSION_COOKIE_NAME=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+    }
+}
+
+/// Single `Set-Cookie` header expiring the transaction cookie (`__Host-gauth_tx` or `gauth_tx`).
+pub fn clear_tx_header(cfg: OAuthConfig) -> str {
+    let name = tx_cookie_name(cfg)
+    if cfg.secure_cookie {
+        "Set-Cookie: $name=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
+    } else {
+        "Set-Cookie: $name=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+    }
+}
+
+/// Expires both `gauth_sess` and the transaction cookie immediately (two CRLF-joined headers).
+pub fn clear_session_cookie(cfg: OAuthConfig) -> str {
+    let s = clear_session_header(cfg)
+    let t = clear_tx_header(cfg)
+    "$s\r\n$t"
+}
+
+/// Verifies the signed `gauth_sess` cookie in constant time and checks expiry.
+/// Returns `.None` if unconfigured, missing, malformed, tampered, or expired.
+pub fn verify_session_cookie(
+    cfg: OAuthConfig,
+    cookie_header: str,
+    now_unix: i64,
+) -> Option<SessionUser> {
+    if !is_configured(cfg) {
+        return .None
+    }
+    let .Some(token) = cookie_value(cookie_header, SESSION_COOKIE_NAME) else {
+        return .None
+    }
+    let json_str = match open_cookie_token(cfg.session_secret, DOMAIN_SESS, token) {
+        .Ok(s) => s
+        .Err(_) => return .None
+    }
+    let doc = try {
+        std.json.Value.parse(json_str)?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    if !doc.is_object() {
+        return .None
+    }
+    let .Some(sub_v) = doc.get_view("sub") else { return .None }
+    let .Some(sub) = sub_v.as_str() else { return .None }
+    let .Some(email_v) = doc.get_view("email") else { return .None }
+    let .Some(email) = email_v.as_str() else { return .None }
+    let .Some(exp_v) = doc.get_view("exp") else { return .None }
+    let .Some(exp) = exp_v.as_i64() else { return .None }
+    if sub.is_empty() || email.is_empty() || now_unix > exp {
+        return .None
+    }
+    let name = match doc.get_view("name") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s
+            .None => return .None
+        }
+        .None => ""
+    }
+    let picture = match doc.get_view("picture") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s
+            .None => return .None
+        }
+        .None => ""
+    }
+    .Some(SessionUser {
+        sub: sub
+        email: email
+        name: name
+        picture: picture
+        exp: exp
+    })
+}
+
+/// Builds the `application/x-www-form-urlencoded` POST body for Google's token endpoint.
+pub fn build_token_exchange_body(cfg: OAuthConfig, code: str, code_verifier: str) -> str {
+    let buf = std.text.with_capacity(256)
+    buf.push("grant_type=authorization_code&code=")
+    buf.push(url_encode(code))
+    buf.push("&client_id=")
+    buf.push(url_encode(cfg.client_id))
+    buf.push("&client_secret=")
+    buf.push(url_encode(cfg.client_secret))
+    buf.push("&redirect_uri=")
+    buf.push(url_encode(cfg.redirect_uri))
+    buf.push("&code_verifier=")
+    buf.push(url_encode(code_verifier))
+    buf
+}
+
+/// Parses Google's OAuth 2.0 token endpoint JSON response strictly.
+/// Rejects malformed JSON, non-objects, error responses, and missing/empty `access_token`.
+pub fn parse_token_response_json(json_str: str) -> Result<TokenResponse, str> {
+    if json_str.is_empty() || json_str.len() > MAX_JSON_BODY_LEN {
+        return .Err("token response empty or too large")
+    }
+    let doc = try {
+        std.json.Value.parse(json_str)?
+    } catch {
+        std.json.Bad { .. } => return .Err("malformed token response json")
+    }
+    if !doc.is_object() {
+        return .Err("token response must be a json object")
+    }
+    if doc.get_view("error") is .Some(err_v) {
+        let code = match err_v.as_str() {
+            .Some(s) => s
+            .None => "oauth_error"
+        }
+        return match doc.get_view("error_description") {
+            .Some(desc_v) => match desc_v.as_str() {
+                .Some(d) => .Err("google token error: $code ($d)")
+                .None => .Err("google token error: $code")
+            }
+            .None => .Err("google token error: $code")
+        }
+    }
+    let .Some(at_v) = doc.get_view("access_token") else {
+        return .Err("token response missing access_token")
+    }
+    let .Some(access_token) = at_v.as_str() else {
+        return .Err("token response access_token must be string")
+    }
+    if access_token.is_empty() {
+        return .Err("token response access_token is empty")
+    }
+    let id_token: Option<str> = match doc.get_view("id_token") {
+        .None => .None
+        .Some(v) => {
+            if v.is_null() {
+                .None
+            } else {
+                match v.as_str() {
+                    .Some(s) => .Some(s)
+                    .None => return .Err("token response id_token must be string")
+                }
+            }
+        }
+    }
+    .Ok(TokenResponse {
+        access_token: access_token
+        id_token: id_token
+    })
+}
+
+/// Parses Google's OpenID Connect userinfo JSON response strictly.
+/// Requires non-empty `sub` and `email`. If `email_verified` is present, rejects anything
+/// other than boolean `true`. Sets `exp` to `0` (caller assigns session expiry).
+pub fn parse_google_userinfo_json(json_str: str) -> Result<SessionUser, str> {
+    if json_str.is_empty() || json_str.len() > MAX_JSON_BODY_LEN {
+        return .Err("userinfo response empty or too large")
+    }
+    let doc = try {
+        std.json.Value.parse(json_str)?
+    } catch {
+        std.json.Bad { .. } => return .Err("malformed userinfo json")
+    }
+    if !doc.is_object() {
+        return .Err("userinfo response must be a json object")
+    }
+    if doc.get_view("error") is .Some(err_v) {
+        let code = match err_v.as_str() {
+            .Some(s) => s
+            .None => "userinfo_error"
+        }
+        return .Err("google userinfo error: $code")
+    }
+    if doc.get_view("email_verified") is .Some(ev) {
+        match ev.as_bool() {
+            .Some(true) => ()
+            _ => return .Err("google account email is not verified")
+        }
+    }
+    let .Some(sub_v) = doc.get_view("sub") else {
+        return .Err("userinfo missing sub")
+    }
+    let .Some(sub) = sub_v.as_str() else {
+        return .Err("userinfo sub must be string")
+    }
+    if sub.is_empty() {
+        return .Err("userinfo sub is empty")
+    }
+    let .Some(email_v) = doc.get_view("email") else {
+        return .Err("userinfo missing email")
+    }
+    let .Some(email) = email_v.as_str() else {
+        return .Err("userinfo email must be string")
+    }
+    if email.is_empty() {
+        return .Err("userinfo email is empty")
+    }
+    let name = match doc.get_view("name") {
+        .None => ""
+        .Some(v) => {
+            if v.is_null() {
+                ""
+            } else {
+                match v.as_str() {
+                    .Some(s) => s
+                    .None => return .Err("userinfo name must be string")
+                }
+            }
+        }
+    }
+    let picture = match doc.get_view("picture") {
+        .None => ""
+        .Some(v) => {
+            if v.is_null() {
+                ""
+            } else {
+                match v.as_str() {
+                    .Some(s) => s
+                    .None => return .Err("userinfo picture must be string")
+                }
+            }
+        }
+    }
+    .Ok(SessionUser {
+        sub: sub
+        email: email
+        name: name
+        picture: picture
+        exp: 0
+    })
+}
+
+/// Transport-decoupled authorization code exchange flow:
+/// 1. Validates `cfg`, `code`, and `code_verifier`.
+/// 2. Calls `post_form(GOOGLE_TOKEN_ENDPOINT, body)` to exchange the code.
+/// 3. Parses `access_token` strictly.
+/// 4. Calls `get_bearer(GOOGLE_USERINFO_ENDPOINT, access_token)` to fetch the user profile.
+/// 5. Parses and validates the userinfo payload (including `email_verified` if present).
+pub fn exchange_code_with(
+    cfg: OAuthConfig,
+    code: str,
+    code_verifier: str,
+    post_form: (str, str) -> Result<str, str>,
+    get_bearer: (str, str) -> Result<str, str>,
+) -> Result<SessionUser, str> {
+    if !is_configured(cfg) {
+        return .Err("google oauth is not configured")
+    }
+    if code.is_empty() || code_verifier.len() < 43 {
+        return .Err("invalid authorization code or pkce verifier")
+    }
+    let body = build_token_exchange_body(cfg, code, code_verifier)
+    let token_json = match post_form(GOOGLE_TOKEN_ENDPOINT, body) {
+        .Ok(s) => s
+        .Err(e) => return .Err("token exchange request failed: $e")
+    }
+    let tok = match parse_token_response_json(token_json) {
+        .Ok(t) => t
+        .Err(e) => return .Err(e)
+    }
+    let userinfo_json = match get_bearer(GOOGLE_USERINFO_ENDPOINT, tok.access_token) {
+        .Ok(s) => s
+        .Err(e) => return .Err("userinfo request failed: $e")
+    }
+    parse_google_userinfo_json(userinfo_json)
+}

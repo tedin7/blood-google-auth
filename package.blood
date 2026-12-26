@@ -1,0 +1,12 @@
+/// `google_auth`: pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256),
+/// HMAC-SHA256 signed transaction & session cookies, strict JSON token/userinfo parsing,
+/// and URL/cookie helpers.
+///
+/// Independent project, not part of Blood.
+/// Blood's `std.crypto` is pre-alpha and unaudited.
+Package {
+    name: "google_auth"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Clock, .Random]
+}

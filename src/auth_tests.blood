@@ -1,0 +1,321 @@
+namespace google_auth
+
+priv fn test_cfg(secure: bool) -> OAuthConfig {
+    OAuthConfig {
+        client_id: "123456.apps.googleusercontent.com"
+        client_secret: "secret-abc"
+        redirect_uri: "https://example.com/auth/callback"
+        session_secret: "0123456789abcdef0123456789abcdef"
+        secure_cookie: secure
+    }
+}
+
+priv fn extract_cookie_header_pair(set_cookie_line: str) -> str {
+    let prefix = "Set-Cookie: "
+    let body = if set_cookie_line.starts_with(prefix) {
+        set_cookie_line[prefix.len()..set_cookie_line.len()].clone()
+    } else {
+        set_cookie_line.clone()
+    }
+    let semi = try { body.find(";")? } catch { NotFound { .. } => body.len() }
+    body[0..semi].clone()
+}
+
+test "is_configured checks all required fields" {
+    assert is_configured(test_cfg(true))
+    assert is_configured(test_cfg(false))
+    let c1 = test_cfg(true)
+    c1.client_id = ""
+    assert !is_configured(c1)
+    let c2 = test_cfg(true)
+    c2.client_secret = ""
+    assert !is_configured(c2)
+    let c3 = test_cfg(true)
+    c3.redirect_uri = ""
+    assert !is_configured(c3)
+    let c4 = test_cfg(true)
+    c4.session_secret = ""
+    assert !is_configured(c4)
+}
+
+test "pkce s256 matches RFC 7636 Appendix B test vector" {
+    // RFC 7636 Appendix B:
+    // code_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    // code_challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert pkce_code_challenge_s256(verifier) == expected
+}
+
+test "url encode decode and query parsing" {
+    let raw = "https://example.com/auth/cb?a=1&b=hello world+test~ok"
+    let enc = url_encode(raw)
+    assert enc == "https%3A%2F%2Fexample.com%2Fauth%2Fcb%3Fa%3D1%26b%3Dhello%20world%2Btest~ok"
+    assert url_decode(enc) == .Ok(raw)
+    assert url_decode("hello+world") == .Ok("hello world")
+    assert url_decode("bad%2").is_err()
+    assert url_decode("bad%ZZ").is_err()
+
+    let q = "?code=4%2F0AfJoh&state=abc123&next=%2Fdashboard%3Ftab%3D2"
+    assert parse_query_param(q, "code") == .Some("4/0AfJoh")
+    assert parse_query_param(q, "state") == .Some("abc123")
+    assert parse_query_param(q, "next") == .Some("/dashboard?tab=2")
+    assert parse_query_param(q, "missing") == .None
+    assert parse_query_param("code=only", "code") == .Some("only")
+}
+
+test "cookie_value parses trimmed pairs" {
+    let hdr = "foo=bar; __Host-gauth_tx=tok.sig; gauth_sess=abc.def"
+    assert cookie_value(hdr, "foo") == .Some("bar")
+    assert cookie_value(hdr, "__Host-gauth_tx") == .Some("tok.sig")
+    assert cookie_value(hdr, "gauth_sess") == .Some("abc.def")
+    assert cookie_value(hdr, "other") == .None
+    assert cookie_value(hdr, "") == .None
+}
+
+test "sanitize_return_to blocks open redirects" {
+    assert sanitize_return_to("/dashboard") == "/dashboard"
+    assert sanitize_return_to("/tools/f24?x=1") == "/tools/f24?x=1"
+    assert sanitize_return_to("") == "/"
+    assert sanitize_return_to("//evil.com") == "/"
+    assert sanitize_return_to("https://evil.com") == "/"
+    assert sanitize_return_to("javascript:alert(1)") == "/"
+    assert sanitize_return_to("/ok\\evil") == "/"
+    assert sanitize_return_to("/ok\r\nSet-Cookie: x=1") == "/"
+}
+
+test "start_login and verify_tx_cookie full flow and security rejections" {
+    let cfg = test_cfg(true)
+    let started = match start_login_with_entropy(
+        cfg,
+        "/app/profilo",
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        [
+            10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+            26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+        ],
+        1_700_000_000,
+    ) {
+        .Ok(s) => s
+        .Err(e) => {
+            dbg(e)
+            assert false
+            return
+        }
+    }
+    assert started.state.len() == 32
+    assert started.code_verifier.len() >= 43
+    assert started.auth_url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?")
+    assert started.auth_url.contains("client_id=123456.apps.googleusercontent.com")
+    assert started.auth_url.contains("redirect_uri=https%3A%2F%2Fexample.com%2Fauth%2Fcallback")
+    assert started.auth_url.contains("response_type=code")
+    assert started.auth_url.contains("scope=openid%20email%20profile")
+    assert started.auth_url.contains("state=${started.state}")
+    assert started.auth_url.contains("code_challenge=${pkce_code_challenge_s256(started.code_verifier)}")
+    assert started.auth_url.contains("code_challenge_method=S256")
+    assert started.auth_url.contains("prompt=select_account")
+    assert started.set_cookie_header.contains("__Host-gauth_tx=")
+    assert started.set_cookie_header.contains("HttpOnly")
+    assert started.set_cookie_header.contains("SameSite=Lax")
+    assert started.set_cookie_header.contains("Path=/")
+    assert started.set_cookie_header.contains("Max-Age=600")
+    assert started.set_cookie_header.contains("Secure")
+
+    let hdr = extract_cookie_header_pair(started.set_cookie_header)
+    let tx = verify_tx_cookie(cfg, hdr, started.state, 1_700_000_100)
+    assert tx == .Ok(TxPayload { code_verifier: started.code_verifier, return_to: "/app/profilo" })
+
+    // CSRF state mismatch rejected
+    assert verify_tx_cookie(cfg, hdr, "00000000000000000000000000000000", 1_700_000_100).is_err()
+    // Expired tx rejected
+    assert verify_tx_cookie(cfg, hdr, started.state, 1_700_000_601).is_err()
+    // Tampered cookie rejected
+    let last_ch = if hdr.ends_with("0") { "1" } else { "0" }
+    let tampered = "${hdr[0..hdr.len() - 1]}$last_ch"
+    assert verify_tx_cookie(cfg, tampered, started.state, 1_700_000_100).is_err()
+    // Wrong secret rejected
+    let other_cfg = test_cfg(true)
+    other_cfg.session_secret = "different-secret-0123456789abcdef"
+    assert verify_tx_cookie(other_cfg, hdr, started.state, 1_700_000_100).is_err()
+    // Session verifier must reject a tx cookie (domain separation)
+    let spoofed_sess = "gauth_sess=${hdr[16..hdr.len()]}"
+    assert verify_session_cookie(cfg, spoofed_sess, 1_700_000_100) == .None
+}
+
+test "start_login sanitizes open-redirect and handles insecure local dev cookie" {
+    let cfg = test_cfg(false)
+    let started = match start_login_with_entropy(
+        cfg,
+        "//evil.example/phish",
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        [
+            2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+            2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+        ],
+        1_700_000_000,
+    ) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert started.set_cookie_header.starts_with("Set-Cookie: gauth_tx=")
+    assert !started.set_cookie_header.contains("Secure")
+    let hdr = extract_cookie_header_pair(started.set_cookie_header)
+    let tx = verify_tx_cookie(cfg, hdr, started.state, 1_700_000_050)
+    assert tx == .Ok(TxPayload { code_verifier: started.code_verifier, return_to: "/" })
+}
+
+priv layer FailingRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+test "start_login uses CSPRNG and fails closed on Random error" {
+    let cfg = test_cfg(true)
+    let res = provide { std.sys.Random.Fixed } {
+        start_login_at(cfg, "/ok", 1_700_000_000)
+    }
+    assert res.is_ok()
+    let started = match res {
+        .Ok(s) => s
+        .Err(_) => return
+    }
+    assert started.state.len() == 32
+    assert started.code_verifier.len() == 43
+
+    let failed = provide { FailingRandom } {
+        start_login_at(cfg, "/ok", 1_700_000_000)
+    }
+    assert failed.is_err()
+}
+
+test "session cookie sign verify tamper expiry and clear" {
+    let cfg = test_cfg(true)
+    let user = SessionUser {
+        sub: "google-sub-12345"
+        email: "alice@example.com"
+        name: "Alice Rossi"
+        picture: "https://lh3.googleusercontent.com/a/photo"
+        exp: 1_700_003_600
+    }
+    let set_hdr = encode_session_cookie(cfg, user, 3600)
+    assert set_hdr.starts_with("Set-Cookie: gauth_sess=")
+    assert set_hdr.contains("Path=/")
+    assert set_hdr.contains("HttpOnly")
+    assert set_hdr.contains("SameSite=Lax")
+    assert set_hdr.contains("Max-Age=3600")
+    assert set_hdr.contains("Secure")
+
+    let cookie_hdr = extract_cookie_header_pair(set_hdr)
+    assert verify_session_cookie(cfg, cookie_hdr, 1_700_000_000) == .Some(user.clone())
+    assert verify_session_cookie(cfg, cookie_hdr, 1_700_003_600) == .Some(user)
+    // Expired
+    assert verify_session_cookie(cfg, cookie_hdr, 1_700_003_601) == .None
+    // Tampered HMAC
+    let last_ch = if cookie_hdr.ends_with("a") { "b" } else { "a" }
+    let tampered = "${cookie_hdr[0..cookie_hdr.len() - 1]}$last_ch"
+    assert verify_session_cookie(cfg, tampered, 1_700_000_000) == .None
+    // Uppercase HMAC malleability rejected
+    let dot = try { cookie_hdr.find(".")? } catch { NotFound { .. } => 0 }
+    let bad_hex = "${cookie_hdr[0..dot + 1]}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    assert verify_session_cookie(cfg, bad_hex, 1_700_000_000) == .None
+    // Wrong secret
+    let wrong_cfg = test_cfg(true)
+    wrong_cfg.session_secret = "another-secret"
+    assert verify_session_cookie(wrong_cfg, cookie_hdr, 1_700_000_000) == .None
+
+    let cleared = clear_session_cookie(cfg)
+    assert cleared.contains("gauth_sess=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure")
+    assert cleared.contains("__Host-gauth_tx=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure")
+    let cleared_dev = clear_session_cookie(test_cfg(false))
+    assert cleared_dev.contains("gauth_tx=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+    assert !cleared_dev.contains("Secure")
+}
+
+test "token exchange body and response json parsing" {
+    let cfg = test_cfg(true)
+    let body = build_token_exchange_body(cfg, "4/abc+def", "ver_123")
+    assert body.contains("grant_type=authorization_code")
+    assert body.contains("code=4%2Fabc%2Bdef")
+    assert body.contains("client_id=123456.apps.googleusercontent.com")
+    assert body.contains("client_secret=secret-abc")
+    assert body.contains("redirect_uri=https%3A%2F%2Fexample.com%2Fauth%2Fcallback")
+    assert body.contains("code_verifier=ver_123")
+
+    let tok_ok = parse_token_response_json("{\"access_token\":\"ya29.abc\",\"expires_in\":3599,\"id_token\":\"eyJ.1.2\",\"token_type\":\"Bearer\"}")
+    assert tok_ok == .Ok(TokenResponse { access_token: "ya29.abc", id_token: .Some("eyJ.1.2") })
+
+    let tok_no_id = parse_token_response_json("{\"access_token\":\"ya29.only\"}")
+    assert tok_no_id == .Ok(TokenResponse { access_token: "ya29.only", id_token: .None })
+
+    assert parse_token_response_json("{\"error\":\"invalid_grant\",\"error_description\":\"Bad code\"}").is_err()
+    assert parse_token_response_json("{\"access_token\":\"\"}").is_err()
+    assert parse_token_response_json("{\"token_type\":\"Bearer\"}").is_err()
+    assert parse_token_response_json("not-json").is_err()
+}
+
+test "userinfo json parsing validates required fields and email_verified" {
+    let ok = parse_google_userinfo_json(
+        "{\"sub\":\"109876\",\"email\":\"mario@example.com\",\"email_verified\":true,\"name\":\"Mario\",\"picture\":\"https://example.com/p.png\"}"
+    )
+    assert ok == .Ok(SessionUser {
+        sub: "109876"
+        email: "mario@example.com"
+        name: "Mario"
+        picture: "https://example.com/p.png"
+        exp: 0
+    })
+
+    // Missing optional fields default to empty string
+    let minimal = parse_google_userinfo_json("{\"sub\":\"42\",\"email\":\"alice@example.org\"}")
+    assert minimal == .Ok(SessionUser { sub: "42", email: "alice@example.org", name: "", picture: "", exp: 0 })
+
+    // Unverified email rejected
+    assert parse_google_userinfo_json("{\"sub\":\"42\",\"email\":\"alice@example.org\",\"email_verified\":false}").is_err()
+    assert parse_google_userinfo_json("{\"sub\":\"42\",\"email\":\"alice@example.org\",\"email_verified\":\"true\"}").is_err()
+    // Missing sub or email rejected
+    assert parse_google_userinfo_json("{\"email\":\"alice@example.org\"}").is_err()
+    assert parse_google_userinfo_json("{\"sub\":\"42\"}").is_err()
+    assert parse_google_userinfo_json("{\"sub\":\"\",\"email\":\"alice@example.org\"}").is_err()
+    assert parse_google_userinfo_json("[]").is_err()
+}
+
+test "exchange_code_with decoupled transport round trip" {
+    let cfg = test_cfg(true)
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let user = exchange_code_with(
+        cfg,
+        "auth-code-99",
+        verifier,
+        |url, body| {
+            assert url == GOOGLE_TOKEN_ENDPOINT
+            assert body.contains("code=auth-code-99")
+            assert body.contains("code_verifier=$verifier")
+            .Ok("{\"access_token\":\"ya29.fake\"}")
+        },
+        |url, token| {
+            assert url == GOOGLE_USERINFO_ENDPOINT
+            assert token == "ya29.fake"
+            .Ok("{\"sub\":\"sub-99\",\"email\":\"user@example.com\",\"email_verified\":true,\"name\":\"Test User\"}")
+        },
+    )
+    assert user == .Ok(SessionUser {
+        sub: "sub-99"
+        email: "user@example.com"
+        name: "Test User"
+        picture: ""
+        exp: 0
+    })
+
+    let fail_tok = exchange_code_with(
+        cfg,
+        "bad",
+        verifier,
+        |_url, _body| .Err("network down"),
+        |_url, _token| .Ok("{}"),
+    )
+    assert fail_tok.is_err()
+}
