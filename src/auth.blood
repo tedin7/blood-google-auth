@@ -43,6 +43,99 @@ pub fn is_configured(cfg: OAuthConfig) -> bool {
         && !cfg.session_secret.is_empty()
 }
 
+/// Optional feature-flag gate wrapping `OAuthConfig` so applications can toggle
+/// non-blocking Google Sign-In cleanly (e.g. `GOOGLE_AUTH_ENABLED=0|1`) without
+/// removing credentials or blocking anonymous tool usage.
+@derive(Eq, Show)
+pub struct AuthGate {
+    pub enabled: bool
+    pub config: OAuthConfig
+}
+
+/// Strictly parses a boolean environment feature flag (`"1"`, `"true"`, `"yes"`,
+/// `"on"` ignoring surrounding ASCII whitespace and case). Defaults to `false`
+/// (fail-closed) for empty or unrecognized values.
+pub fn parse_feature_flag(raw: str) -> bool {
+    let trimmed = raw.trim()
+    let n = trimmed.len()
+    if n == 0 || n > 8 {
+        return false
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
+        let b = std.text.byte(trimmed, i)
+        let lb = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        out.push_byte(lb)
+    }
+    let norm = out.into_str_lossy()
+    norm == "1" || norm == "true" || norm == "yes" || norm == "on"
+}
+
+/// Constructs an `AuthGate` from an explicit boolean toggle and `OAuthConfig`.
+pub fn auth_gate(enabled: bool, cfg: OAuthConfig) -> AuthGate {
+    AuthGate { enabled: enabled, config: cfg.clone() }
+}
+
+/// Constructs an `AuthGate` from a raw env flag string (fail-closed default `false`).
+pub fn auth_gate_from_flag(flag_raw: str, cfg: OAuthConfig) -> AuthGate {
+    AuthGate { enabled: parse_feature_flag(flag_raw), config: cfg.clone() }
+}
+
+/// Returns `true` iff the feature flag is enabled AND `gate.config` is fully configured.
+pub fn is_login_active(gate: AuthGate) -> bool {
+    gate.enabled && is_configured(gate.config)
+}
+
+/// Non-blocking session lookup behind `AuthGate`: returns `.None` immediately when
+/// the feature flag is disabled or credentials are missing, preserving full anonymous access.
+pub fn resolve_optional_session(
+    gate: AuthGate,
+    cookie_header: str,
+    now_unix: i64,
+) -> Option<SessionUser> {
+    if !is_login_active(gate) {
+        return .None
+    }
+    verify_session_cookie(gate.config, cookie_header, now_unix)
+}
+
+/// Deterministic feature-gated login start for tests.
+pub fn start_login_if_enabled_with_entropy(
+    gate: AuthGate,
+    return_to: str,
+    state_bytes: [u8],
+    verifier_bytes: [u8],
+    now_unix: i64,
+) -> Result<AuthStart, str> {
+    if !gate.enabled {
+        return .Err("google login feature is disabled")
+    }
+    start_login_with_entropy(gate.config, return_to, state_bytes, verifier_bytes, now_unix)
+}
+
+/// Feature-gated login start using `std.sys.Random` at a supplied Unix timestamp.
+pub fn start_login_if_enabled_at(
+    gate: AuthGate,
+    return_to: str,
+    now_unix: i64,
+) -> Result<AuthStart, str> needs { std.sys.Random } {
+    if !gate.enabled {
+        return .Err("google login feature is disabled")
+    }
+    start_login_at(gate.config, return_to, now_unix)
+}
+
+/// Feature-gated login start using live CSPRNG and UTC clock.
+pub fn start_login_if_enabled(
+    gate: AuthGate,
+    return_to: str,
+) -> Result<AuthStart, str> needs { std.sys.Random, std.sys.Clock } {
+    if !gate.enabled {
+        return .Err("google login feature is disabled")
+    }
+    start_login(gate.config, return_to)
+}
+
 /// Output of `start_login`: redirect URL, generated CSRF/PKCE secrets, and `Set-Cookie` header.
 @derive(Eq, Show)
 pub struct AuthStart {
