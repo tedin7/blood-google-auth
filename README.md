@@ -1,12 +1,52 @@
-# passaporto
+<p align="center">
+  <a href="https://tedin7.github.io/passaporto/">
+    <img src="site/headline.png" alt="passaporto — Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256), domain-separated HMAC-SHA256 transaction & session cookies, strict JSON parsing, and open-redirect sanitization." width="838">
+  </a>
+</p>
 
-[![BloodPkg](https://bloodpkg.org/badge/tedin7/passaporto.svg)](https://bloodpkg.org/pkg/tedin7/passaporto/)
+<p align="center">
+  <a href="https://tedin7.github.io/passaporto/"><strong>Live Site &amp; Interactive Demo</strong></a> &middot;
+  <a href="https://github.com/tedin7/passaporto/actions/workflows/ci.yml">CI</a> &middot;
+  <a href="docs/ROADMAP.md">Roadmap</a> &middot;
+  <a href="CONTRIBUTING.md">Contributing</a> &middot;
+  <a href="SECURITY.md">Security</a> &middot;
+  <a href="llms.txt">llms.txt</a>
+</p>
 
-[![CI](https://github.com/tedin7/passaporto/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/passaporto/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256), domain-separated HMAC-SHA256 transaction & session cookies, strict JSON parsing, and open-redirect sanitization.
 
-Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (`S256`), HMAC-SHA256 signed transient transaction & session cookies, strict JSON token/userinfo parsing, and URL/cookie helpers.
+## Install
 
-Independent project, not part of Blood.
+```sh
+blood pkg add github:tedin7/passaporto@v0.1.0 --name google_auth --caps Clock,Random
+```
+
+## You Need | You Write
+
+| You need | You write |
+| --- | --- |
+| Start OAuth login (CSPRNG + PKCE + tx cookie) | `google_auth.start_login(cfg, "/dashboard")` |
+| Verify callback `state` & tx cookie | `google_auth.verify_tx_cookie(cfg, cookie_hdr, state, now)` |
+| Exchange code via your HTTPS client | `google_auth.exchange_code_with(cfg, code, tx.code_verifier, post_fn, get_fn)` |
+| Mint signed stateless session cookie | `google_auth.encode_session_cookie(cfg, user, 86400)` |
+| Verify session cookie in constant time | `google_auth.verify_session_cookie(cfg, cookie_hdr, now)` |
+| Reject open redirects | `google_auth.sanitize_return_to(raw_path)` |
+
+## Agent Skill
+
+```sh
+npx skills add tedin7/passaporto
+```
+
+## Help Build It
+
+Pick a scoped task from [open issues](https://github.com/tedin7/passaporto/issues) or paste into your coding agent:
+
+```text
+Clone https://github.com/tedin7/passaporto, read AGENTS.md and JOIN.md, pick an open issue, and run blood check --all-errors and BLOOD_NO_VERDICT_CACHE=1 blood test before opening a PR.
+```
+
+---
 
 ## Security & Scope Note
 

@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>passaporto — Pure-Blood Google OAuth 2.0 PKCE &amp; Signed Cookies</title>
+  <meta name="description" content="Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256), domain-separated HMAC-SHA256 cookies, constant-time ct_eq verification, and strict redirect sanitization.">
+  <link rel="canonical" href="https://tedin7.github.io/passaporto/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="passaporto — Border control for Blood services">
+  <meta property="og:description" content="Google OAuth 2.0 PKCE (S256) + domain-separated HMAC-SHA256 transaction & session cookies with minimal capabilities [.Clock, .Random].">
+  <meta property="og:url" content="https://tedin7.github.io/passaporto/">
+  <meta property="og:image" content="https://tedin7.github.io/passaporto/site/share.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="passaporto — Google OAuth 2.0 PKCE in Blood">
+  <meta name="twitter:description" content="Interactive PKCE S256 & HMAC cookie domain-separation verifier.">
+  <meta name="twitter:image" content="https://tedin7.github.io/passaporto/site/share.png">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230f1e36' stroke='%23eab308' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='17' fill='none' stroke='%23eab308' stroke-width='2.5'/%3E%3Cpath d='M15 32h34M32 15v34' stroke='%23eab308' stroke-width='2'/%3E%3Cellipse cx='32' cy='32' rx='8' ry='17' fill='none' stroke='%2334d399' stroke-width='2'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #0f1e36;
+      --navy2: #162947;
+      --navy3: #1c3459;
+      --bdr: #29456f;
+      --gold: #eab308;
+      --gold-txt: #fde047;
+      --mint: #34d399;
+      --mint-dim: #103731;
+      --rose: #fb7185;
+      --rose-dim: #3d1825;
+      --txt: #eef2f7;
+      --mut: #b0c4dc;
+      --sans: "Segoe UI", "Helvetica Neue", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--txt); font-family: var(--sans); font-size: 16px; line-height: 1.55; overflow-x: hidden; }
+    a { color: var(--gold-txt); text-decoration: none; border-bottom: 1px solid #a16207; }
+    a:hover { color: var(--mint); border-bottom-color: var(--mint); }
+    code, pre { font-family: var(--mono); }
+    .outer-band { border-bottom: 2px solid var(--gold); background: var(--navy2); }
+    .band-inner { max-width: 1080px; margin: 0 auto; padding: 12px 20px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; font-family: var(--mono); font-size: 12.5px; color: var(--mut); }
+    .band-inner strong { color: var(--gold-txt); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 34px 20px 64px; }
+    .hero { border: 2px solid var(--gold); border-radius: 14px; padding: 28px; background: linear-gradient(155deg, #132542 0%, #0f1e36 100%); display: grid; grid-template-columns: 1fr 1.05fr; gap: 28px; align-items: center; }
+    .stamp { display: inline-block; padding: 4px 12px; border: 1.5px dashed var(--gold); color: var(--gold-txt); font-family: var(--mono); font-size: 12px; letter-spacing: .08em; border-radius: 4px; }
+    h1 { font-size: clamp(2.2rem, 4.8vw, 3.5rem); margin: 14px 0 10px; letter-spacing: -0.02em; line-height: 1.08; }
+    .lead { color: var(--mut); margin: 0 0 18px; max-width: 52ch; }
+    .cmd { display: flex; gap: 8px; align-items: stretch; background: var(--bg); border: 1px solid var(--bdr); border-radius: 8px; padding: 6px; margin-bottom: 12px; }
+    .cmd code { flex: 1; padding: 10px 8px; font-size: 12.5px; color: var(--mint); overflow-x: auto; white-space: nowrap; }
+    .btn { min-height: 44px; padding: 0 15px; border-radius: 6px; border: 1.5px solid var(--gold); background: var(--gold); color: var(--bg); font-family: var(--mono); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+    .btn:hover { background: var(--gold-txt); }
+    .btn-ghost { background: var(--navy3); color: var(--txt); border-color: var(--bdr); }
+    .btn-ghost:hover { border-color: var(--mint); color: var(--mint); }
+    .vid-wrap { border: 1.5px solid var(--bdr); border-radius: 10px; overflow: hidden; background: var(--bg); }
+    .vid-bar { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: var(--navy3); border-bottom: 1px solid var(--bdr); font-family: var(--mono); font-size: 12px; color: var(--mut); }
+    video { display: block; width: 100%; height: auto; }
+    .badges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 22px; }
+    .bcard { background: var(--navy2); border: 1px solid var(--bdr); border-radius: 8px; padding: 14px; font-family: var(--mono); font-size: 13px; }
+    .bcard strong { display: block; color: var(--mint); font-size: 15px; margin-bottom: 2px; }
+    .caution { margin-top: 18px; padding: 12px 16px; border-left: 4px solid var(--gold); background: var(--navy2); color: var(--mut); font-size: 14px; border-radius: 4px; }
+    section { margin-top: 42px; }
+    h2 { font-size: 1.4rem; margin: 0 0 14px; color: var(--gold-txt); display: flex; align-items: center; gap: 10px; }
+    h2::after { content: ""; flex: 1; height: 1px; background: var(--bdr); }
+    .panel { background: var(--navy2); border: 1px solid var(--bdr); border-radius: 12px; padding: 20px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    label { display: block; font-family: var(--mono); font-size: 12px; color: var(--mut); margin-bottom: 5px; }
+    input[type="text"], select { width: 100%; min-height: 44px; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--bdr); background: var(--bg); color: var(--txt); font-family: var(--mono); font-size: 13.5px; }
+    .out { margin-top: 14px; background: var(--bg); border: 1px solid var(--bdr); border-radius: 8px; padding: 14px; font-family: var(--mono); font-size: 12.8px; word-break: break-all; font-variant-numeric: tabular-nums; }
+    .ok { display: inline-block; padding: 3px 9px; border-radius: 4px; background: var(--mint-dim); border: 1px solid var(--mint); color: var(--mint); font-weight: 700; font-size: 12px; }
+    .deny { display: inline-block; padding: 3px 9px; border-radius: 4px; background: var(--rose-dim); border: 1px solid var(--rose); color: var(--rose); font-weight: 700; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; background: var(--navy2); border: 1px solid var(--bdr); border-radius: 10px; overflow: hidden; }
+    th, td { padding: 12px 14px; border-bottom: 1px solid var(--bdr); text-align: left; vertical-align: top; }
+    th { background: var(--navy3); font-family: var(--mono); font-size: 12px; color: var(--gold-txt); text-transform: uppercase; }
+    td code { color: var(--mint); font-size: 12.8px; }
+    .issues { display: grid; gap: 10px; }
+    .issue { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; background: var(--navy2); border: 1px solid var(--bdr); border-radius: 8px; padding: 13px 16px; }
+    footer { margin-top: 48px; padding-top: 18px; border-top: 1px solid var(--bdr); font-family: var(--mono); font-size: 12.5px; color: var(--mut); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+    @media (max-width: 820px) {
+      .hero, .grid2 { grid-template-columns: 1fr; }
+      .hero { padding: 18px; }
+      .badges { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="outer-band">
+    <div class="band-inner">
+      <span><strong>passaporto</strong> &middot; pkg <code>google_auth</code> &middot; v0.1.0</span>
+      <nav style="display:flex;gap:16px;flex-wrap:wrap;">
+        <a href="https://github.com/tedin7/passaporto">GitHub</a>
+        <a href="https://github.com/tedin7/passaporto/blob/main/docs/ROADMAP.md">Roadmap</a>
+        <a href="https://github.com/tedin7/passaporto/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/tedin7/passaporto/blob/main/llms.txt">llms.txt</a>
+      </nav>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <header class="hero">
+      <div>
+        <span class="stamp">OAUTH 2.0 &middot; PKCE S256 &middot; STATELESS</span>
+        <h1>passaporto</h1>
+        <p class="lead">Minimal-capability Google OAuth 2.0 Authorization Code + PKCE (<code>S256</code>) and domain-separated HMAC-SHA256 transaction &amp; session cookies. Zero <code>.Net</code>, zero <code>.Fs</code>, zero <code>.Process</code>, zero FFI.</p>
+        <div class="cmd">
+          <code id="installCmd">blood pkg add github:tedin7/passaporto@v0.1.0 --name google_auth --caps Clock,Random</code>
+          <button class="btn" type="button" data-copy="installCmd">COPY</button>
+        </div>
+        <div class="caution"><strong>Security note:</strong> Blood's <code>std.crypto</code> is early pre-alpha and unaudited. Keep <code>session_secret</code> &ge; 32 random bytes and set <code>secure_cookie: true</code> on HTTPS to enable <code>__Host-gauth_tx</code>.</div>
+      </div>
+
+      <div class="vid-wrap">
+        <div class="vid-bar">
+          <span>demo.mp4 &middot; PKCE &rarr; HMAC &rarr; Verified Session</span>
+          <button class="btn btn-ghost" id="vidToggle" type="button" style="min-height:32px;padding:0 10px;font-size:11.5px;">PAUSE</button>
+        </div>
+        <video id="demoVid" autoplay loop muted playsinline preload="metadata" poster="site/share.png" width="800" height="450">
+          <source src="site/demo.mp4" type="video/mp4">
+        </video>
+      </div>
+    </header>
+
+    <div class="badges">
+      <div class="bcard"><strong>[.Clock, .Random]</strong>Pure protocol helpers need zero caps</div>
+      <div class="bcard"><strong>gauth-tx-v1: / gauth-sess-v1:</strong>Cross-cookie substitution rejected</div>
+      <div class="bcard"><strong>ct_eq + email_verified</strong>Canonical lowercase 64-char hex HMAC</div>
+    </div>
+
+    <section>
+      <h2>PKCE &amp; Cookie Domain-Separation Verifier</h2>
+      <div class="panel">
+        <p style="margin-top:0;color:var(--mut);">Uses real browser WebCrypto <code>SHA-256</code> &amp; <code>HMAC-SHA256</code> to prove why swapping a transaction cookie into a session slot fails verification.</p>
+        <div class="grid2">
+          <div>
+            <label for="verifierIn">PKCE code_verifier</label>
+            <input id="verifierIn" type="text" value="dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk">
+          </div>
+          <div>
+            <label for="secretIn">Session secret (HMAC key)</label>
+            <input id="secretIn" type="text" value="demo-secret-use-32-random-bytes-in-prod">
+          </div>
+          <div>
+            <label for="payloadIn">Cookie payload (base64url)</label>
+            <input id="payloadIn" type="text" value="eyJzdWIiOiIxMjM0NSIsImV4cCI6MTkwMDAwMDAwMH0">
+          </div>
+          <div>
+            <label for="verifyAs">Attempt to verify cookie as</label>
+            <select id="verifyAs">
+              <option value="gauth-tx-v1:">Transaction cookie (gauth-tx-v1:)</option>
+              <option value="gauth-sess-v1:">Session cookie (gauth-sess-v1:)</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <label for="returnToIn">Test sanitize_return_to(path)</label>
+          <input id="returnToIn" type="text" value="/dashboard?tab=keys">
+        </div>
+        <div class="out" id="pkceOut" aria-live="polite">Computing WebCrypto S256 &amp; HMAC-SHA256...</div>
+      </div>
+    </section>
+
+    <section>
+      <h2>You Need &nbsp;|&nbsp; You Write</h2>
+      <table>
+        <thead><tr><th>You need</th><th>You write</th></tr></thead>
+        <tbody>
+          <tr><td>Start OAuth login (CSPRNG + PKCE + tx cookie)</td><td><code>google_auth.start_login(cfg, "/dashboard")</code></td></tr>
+          <tr><td>Verify callback state &amp; transaction cookie</td><td><code>google_auth.verify_tx_cookie(cfg, cookie_hdr, state, now)</code></td></tr>
+          <tr><td>Exchange code using your own HTTPS client</td><td><code>google_auth.exchange_code_with(cfg, code, tx.code_verifier, post_fn, get_fn)</code></td></tr>
+          <tr><td>Mint signed stateless session cookie</td><td><code>google_auth.encode_session_cookie(cfg, user, 86400)</code></td></tr>
+          <tr><td>Verify session cookie in constant time</td><td><code>google_auth.verify_session_cookie(cfg, cookie_hdr, now)</code></td></tr>
+          <tr><td>Block open redirects on return URLs</td><td><code>google_auth.sanitize_return_to(raw_path)</code></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Install Agent Skill</h2>
+      <div class="cmd">
+        <code id="skillCmd">npx skills add tedin7/passaporto</code>
+        <button class="btn" type="button" data-copy="skillCmd">COPY</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Send Your Agent</h2>
+      <div class="issues" id="issuesList"></div>
+    </section>
+
+    <footer>
+      <span>passaporto &middot; Package <code>google_auth</code> &middot; HTTP-transport decoupled</span>
+      <span>MIT License &middot; <a href="https://github.com/tedin7/passaporto">github.com/tedin7/passaporto</a></span>
+    </footer>
+  </main>
+
+  <script>
+    const FALLBACK_ISSUES = [
+      { number: 5, title: "Document Blood 0.0.28 pkg/http + pkg/tls/awslc adapter snippet for exchange_code_with", html_url: "https://github.com/tedin7/passaporto/issues/5" },
+      { number: 4, title: "Add RFC 7636 Appendix B PKCE S256 test vector and expanded sanitize_return_to matrix", html_url: "https://github.com/tedin7/passaporto/issues/4" },
+      { number: 3, title: "Add strict duplicate-cookie rejection helper for Cookie headers", html_url: "https://github.com/tedin7/passaporto/issues/3" }
+    ];
+    function copyText(text, btn) {
+      navigator.clipboard.writeText(text).then(() => {
+        const old = btn.textContent; btn.textContent = "COPIED";
+        setTimeout(() => { btn.textContent = old; }, 1200);
+      }).catch(() => {});
+    }
+    document.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => {
+      const el = document.getElementById(b.getAttribute("data-copy"));
+      if (el) copyText(el.textContent.trim(), b);
+    }));
+    const vid = document.getElementById("demoVid");
+    const vidBtn = document.getElementById("vidToggle");
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      vid.pause(); vidBtn.textContent = "PLAY";
+    }
+    vidBtn.addEventListener("click", () => {
+      if (vid.paused) { vid.play(); vidBtn.textContent = "PAUSE"; }
+      else { vid.pause(); vidBtn.textContent = "PLAY"; }
+    });
+
+    const enc = new TextEncoder();
+    function b64url(buf) {
+      const bytes = new Uint8Array(buf);
+      let s = "";
+      for (const b of bytes) s += String.fromCharCode(b);
+      return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+    function toHex(buf) {
+      return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
+    }
+    function sanitizeReturnTo(raw) {
+      if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
+      for (let i = 0; i < raw.length; i++) {
+        const c = raw.charCodeAt(i);
+        if (c < 0x20 || c === 0x7f) return "/";
+      }
+      return raw;
+    }
+    async function hmacHex(secret, msg) {
+      const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      return toHex(await crypto.subtle.sign("HMAC", key, enc.encode(msg)));
+    }
+    async function runCheck() {
+      const verifier = document.getElementById("verifierIn").value;
+      const secret = document.getElementById("secretIn").value || "k";
+      const payload = document.getElementById("payloadIn").value;
+      const verifyAs = document.getElementById("verifyAs").value;
+      const retRaw = document.getElementById("returnToIn").value;
+      const retSafe = sanitizeReturnTo(retRaw);
+      const retOk = retRaw === retSafe;
+
+      const digest = await crypto.subtle.digest("SHA-256", enc.encode(verifier));
+      const challenge = b64url(digest);
+      const txSig = await hmacHex(secret, "gauth-tx-v1:" + payload);
+      const expected = await hmacHex(secret, verifyAs + payload);
+      const match = txSig === expected;
+
+      document.getElementById("pkceOut").innerHTML = `<div><strong>S256 code_challenge:</strong> ${challenge}</div>
+<div style="margin-top:8px;"><strong>Signed as tx cookie</strong> (<code>gauth-tx-v1:</code>): ${txSig}</div>
+<div><strong>Expected as</strong> <code>${verifyAs}</code>: ${expected}</div>
+<div style="margin-top:8px;">${match ? '<span class="ok">✓ VALID — domain matches</span>' : '<span class="deny">× REJECTED — cross-domain substitution blocked</span>'}</div>
+<div style="margin-top:10px;"><strong>sanitize_return_to:</strong> <code>${retSafe.replace(/</g,"&lt;")}</code> ${retOk ? '<span class="ok">✓ SAFE</span>' : '<span class="deny">FALLBACK TO /</span>'}</div>`;
+    }
+    ["verifierIn","secretIn","payloadIn","verifyAs","returnToIn"].forEach(id => {
+      document.getElementById(id).addEventListener("input", runCheck);
+    });
+    if (window.crypto && crypto.subtle) runCheck();
+
+    function renderIssues(list) {
+      const box = document.getElementById("issuesList");
+      box.innerHTML = "";
+      list.slice(0, 6).forEach(it => {
+        const prompt = `Clone https://github.com/tedin7/passaporto, read JOIN.md and CONTRIBUTING.md, then solve issue #${it.number} ("${it.title}"). Run blood check --all-errors and BLOOD_NO_VERDICT_CACHE=1 blood test before proposing a PR.`;
+        const row = document.createElement("div");
+        row.className = "issue";
+        row.innerHTML = `<div><strong><a href="${it.html_url}">#${it.number} ${it.title.replace(/</g,"&lt;")}</a></strong><div style="font-family:var(--mono);font-size:12px;color:var(--mut);">open issue &middot; tedin7/passaporto</div></div>`;
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn btn-ghost"; b.textContent = "COPY PROMPT";
+        b.addEventListener("click", () => copyText(prompt, b));
+        row.appendChild(b);
+        box.appendChild(row);
+      });
+    }
+    renderIssues(FALLBACK_ISSUES);
+    fetch("https://api.github.com/repos/tedin7/passaporto/issues?state=open&per_page=10")
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (Array.isArray(d) && d.length) renderIssues(d.filter(x => !x.pull_request)); })
+      .catch(() => {});
+  </script>
+</body>
+</html>
