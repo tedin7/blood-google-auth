@@ -15,6 +15,15 @@
 
 Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256), domain-separated HMAC-SHA256 transaction & session cookies, strict JSON parsing, and open-redirect sanitization.
 
+<p align="center">
+  <a href="https://tedin7.github.io/passaporto/">
+    <picture>
+      <source srcset="site/demo.webp" type="image/webp">
+      <img src="site/headline.png" width="800" alt="passaporto live demo preview">
+    </picture>
+  </a>
+</p>
+
 ## Install
 
 ```sh
