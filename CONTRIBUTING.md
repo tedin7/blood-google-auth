@@ -1,6 +1,6 @@
-# Contributing to `blood-google-auth`
+# Contributing to `passaporto`
 
-Thanks for contributing to `blood-google-auth`! Contributions from both humans and coding agents are welcome. For a fast agent-ready prompt, see [`JOIN.md`](JOIN.md).
+Thanks for contributing to `passaporto`! Contributions from both humans and coding agents are welcome. For a fast agent-ready prompt, see [`JOIN.md`](JOIN.md).
 
 ## Requirements
 

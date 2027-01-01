@@ -1,4 +1,4 @@
-# Roadmap — `blood-google-auth`
+# Roadmap — `passaporto`
 
 > Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256), HMAC-SHA256 transaction/session cookies, and strict JSON parsing.
 
@@ -35,6 +35,6 @@
 
 ## Contributing to This Roadmap
 
-- Pick a scoped task from [open issues](https://github.com/tedin7/blood-google-auth/issues) or start a thread in [Discussions](https://github.com/tedin7/blood-google-auth/discussions).
+- Pick a scoped task from [open issues](https://github.com/tedin7/passaporto/issues) or start a thread in [Discussions](https://github.com/tedin7/passaporto/discussions).
 - Coding agents can start immediately via [`JOIN.md`](../JOIN.md).
 - See [`CONTRIBUTING.md`](../CONTRIBUTING.md) for local check, lint, and test steps.

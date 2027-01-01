@@ -1,8 +1,8 @@
-# blood-google-auth
+# passaporto
 
-[![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-google-auth.svg)](https://bloodpkg.org/pkg/tedin7/blood-google-auth/)
+[![BloodPkg](https://bloodpkg.org/badge/tedin7/passaporto.svg)](https://bloodpkg.org/pkg/tedin7/passaporto/)
 
-[![CI](https://github.com/tedin7/blood-google-auth/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/blood-google-auth/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+[![CI](https://github.com/tedin7/passaporto/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/passaporto/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
 
 Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (`S256`), HMAC-SHA256 signed transient transaction & session cookies, strict JSON token/userinfo parsing, and URL/cookie helpers.
 
@@ -26,7 +26,7 @@ Independent project, not part of Blood.
 ## Install
 
 ```sh
-blood pkg add github:tedin7/blood-google-auth@v0.1.0 --name google_auth --caps Clock,Random
+blood pkg add github:tedin7/passaporto@v0.1.0 --name google_auth --caps Clock,Random
 ```
 
 ## Public API
