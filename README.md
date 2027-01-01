@@ -2,6 +2,8 @@
 
 [![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-google-auth.svg)](https://bloodpkg.org/pkg/tedin7/blood-google-auth/)
 
+[![CI](https://github.com/tedin7/blood-google-auth/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/blood-google-auth/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+
 Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (`S256`), HMAC-SHA256 signed transient transaction & session cookies, strict JSON token/userinfo parsing, and URL/cookie helpers.
 
 Independent project, not part of Blood.

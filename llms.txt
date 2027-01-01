@@ -1,0 +1,37 @@
+# blood-google-auth
+
+> Pure-Blood Google OAuth 2.0 Authorization Code + PKCE (S256), HMAC-SHA256 transaction/session cookies, and strict JSON parsing.
+
+## Install
+
+- `blood pkg add github:tedin7/blood-google-auth@v0.1.0 --name google_auth --caps Clock,Random`
+- Repository: https://github.com/tedin7/blood-google-auth
+- Package name: `google_auth`
+- Capabilities: caps: [.Clock, .Random] (pure protocol helpers require zero caps; zero .Net/.Fs/.Process, zero unsafe, zero FFI)
+- Toolchain verified: Blood 0.0.28
+
+## What It Does
+
+- Minimal capabilities (`[.Clock, .Random]`), intentionally decoupled from `pkg/http` and `pkg/tls`.
+- Fail-closed CSPRNG reads, domain-separated HMAC-SHA256 cookies (`gauth-tx-v1:`, `gauth-sess-v1:`), and `std.crypto.ct_eq` constant-time signature checks.
+- Strict `email_verified == true` check and open-redirect rejection in `sanitize_return_to`.
+
+## Key API
+
+- `start_login` / `start_login_at` / `start_login_with_entropy` — generates state, PKCE verifier/challenge, URL, and signed tx cookie.
+- `verify_tx_cookie` / `encode_session_cookie` / `verify_session_cookie` — domain-separated HMAC-SHA256 cookies with constant-time verification.
+- `exchange_code_with(cfg, code, verifier, post_form, get_bearer)` — transport-decoupled token + userinfo exchange.
+- `sanitize_return_to`, `url_encode`/`url_decode`, `base64url_nopad`.
+
+## Verification
+
+- `blood check --all-errors`, `blood lint`, `BLOOD_NO_VERDICT_CACHE=1 blood test`
+
+## Docs & Onboarding
+
+- [README](README.md): Overview, examples, and limits
+- [JOIN.md](JOIN.md): One-line coding-agent prompt and contributor quickstart
+- [docs/ROADMAP.md](docs/ROADMAP.md): Current capabilities and planned expansion
+- [CONTRIBUTING.md](CONTRIBUTING.md): Project layout, local checks, and PR checklist
+- [Issues](https://github.com/tedin7/blood-google-auth/issues): Scoped `good first issue` and `help wanted` tasks
+- [Discussions](https://github.com/tedin7/blood-google-auth/discussions): Design ideas and questions
